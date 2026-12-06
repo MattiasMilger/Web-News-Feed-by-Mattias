@@ -29,6 +29,7 @@ const UI = (() => {
     const inflight = new Map();      // feedUrl -> { latest, promise }  (one fetch per feed at a time)
     const refreshing = new Set();    // feeds covered by a running "refresh all" (their dots pulse)
     const failures = {};             // feedUrl -> { count, at }  consecutive failed fetches (drives the retry wait)
+    const partialStreak = {};        // feedUrl -> number of fetches in a row where some (not all) sources failed
     let prefetchRunning = false;
     let refreshingAll = false;
 
@@ -84,12 +85,28 @@ const UI = (() => {
 
     function isFresh(feedUrl) {
         const state = Config.getState();
-        return !!state.allArticles[feedUrl] && Config.isCacheFresh(feedUrl) && !forceStale.has(feedUrl);
+        return !!state.allArticles[feedUrl] && Config.isCacheFresh(feedUrl) && !forceStale.has(feedUrl) &&
+            !partialRetryDue(feedUrl);
     }
 
     /** How long to wait before retrying a feed that failed `count` times in a row. */
     function retryDelay(count) {
         return Math.min(Config.RETRY_BACKOFF_START_MS * Math.pow(2, Math.max(count, 1) - 1), Config.CACHE_TTL_MS);
+    }
+
+    /**
+     * A feed where some sources failed is retried on the same backoff as a failed feed (5, 10, 20 ...
+     * min) instead of waiting out the whole cache time, so a dead source gets its failed checks
+     * counted toward auto-disable in reasonable time.
+     */
+    function partialRetryDue(feedUrl) {
+        const state = Config.getState();
+        const status = state.feedStatus[feedUrl];
+        if (!status || status.status !== "partial") return false;
+        if (!(status.failedUrls || []).some(u => !Config.isSourceDisabled(u))) return false;
+        const fetchedAt = state.fetchedAt[feedUrl];
+        if (typeof fetchedAt !== "number") return false;
+        return Date.now() - fetchedAt >= retryDelay(partialStreak[feedUrl] || 1);
     }
 
     function isWaitingToRetry(feedUrl) {
@@ -300,7 +317,13 @@ const UI = (() => {
                 if (!isConfigured(feedUrl)) return result; // feed was removed or edited meanwhile: don't cache it
                 const articles = keepFailedSources(feedUrl, result);
                 forceStale.delete(feedUrl);
-                Config.setCache(feedUrl, articles, summarizeFetchResult(feedUrl, result.failedUrls));
+                const summary = summarizeFetchResult(feedUrl, result.failedUrls);
+                if (summary.status === "partial") {
+                    partialStreak[feedUrl] = (partialStreak[feedUrl] || 0) + 1;
+                } else {
+                    delete partialStreak[feedUrl];
+                }
+                Config.setCache(feedUrl, articles, summary);
                 updateFeedDots();
                 return { articles, failedUrls: result.failedUrls };
             })

@@ -265,6 +265,11 @@ const Config = (() => {
                 state.fetchedAt[url] = entry.fetchedAt;
                 if (entry.status && typeof entry.status.status === "string") {
                     state.feedStatus[url] = entry.status; // status dots show instantly
+                    // A saved fetch where some source answered proves the proxies worked then, so
+                    // failures right after a reload can count without waiting for a new success.
+                    if (entry.status.status === "ok" || entry.status.status === "partial") {
+                        lastAnySuccessAt = Math.max(lastAnySuccessAt, Math.min(entry.fetchedAt, now));
+                    }
                 }
             }
         } catch (e) {
@@ -376,7 +381,7 @@ const Config = (() => {
     // feeds is one source: disabling it switches it off in both.
     // ========================
 
-    let lastAnySuccessAt = 0; // when any source last answered (in memory only)
+    let lastAnySuccessAt = 0; // when any source last answered (seeded from the saved cache on load)
 
     function isSourceDisabled(url) {
         return !!state.disabledSources[url];
